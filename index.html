@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Roblox Revival — Items Admin</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1117;--muted:#9aa4b2;--accent:#6ee7b7}
+    body{font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;background:linear-gradient(180deg,#071021 0%, #071726 100%);color:#e6eef6;margin:0;padding:28px}
+    .wrap{max-width:980px;margin:0 auto}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+    h1{font-size:20px;margin:0}
+    .card{background:var(--card);padding:16px;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.6)}
+    .controls{display:flex;gap:8px;align-items:center}
+    input,select,button,textarea{font-size:14px;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,.06);background:#08111a;color:#e6eef6}
+    button{cursor:pointer;border:none}
+    button.primary{background:var(--accent);color:#04221a;padding:8px 12px;border-radius:10px}
+    .grid{display:grid;grid-template-columns:1fr 320px;gap:16px;margin-top:16px}
+    table{width:100%;border-collapse:collapse}
+    th,td{padding:10px;text-align:left;border-bottom:1px dashed rgba(255,255,255,.03);font-size:14px}
+    th{color:var(--muted);font-weight:600}
+    .muted{color:var(--muted);font-size:13px}
+    .small{font-size:13px}
+    .row-actions button{margin-right:6px}
+    .notice{margin-top:10px;padding:8px;border-radius:8px;background:rgba(255,255,255,.02);color:var(--muted)}
+    .search{min-width:200px}
+    .table-wrap{max-height:520px;overflow:auto;margin-top:8px}
+    .empty{padding:28px;text-align:center;color:var(--muted)}
+    .label{display:block;margin-bottom:6px;color:var(--muted);font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Items Admin Panel</h1>
+      <div class="controls">
+        <input id="search" class="search" placeholder="Search items by name..." />
+        <button id="refresh" title="Refresh list">Refresh</button>
+        <button id="logout" title="(Optional) Sign out">Sign out</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <!-- Left: items list -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>Items</strong>
+          <div class="muted small">Manage all game items</div>
+        </div>
+
+        <div class="table-wrap" id="itemsWrap">
+          <table id="itemsTable" aria-live="polite">
+            <thead>
+              <tr><th>ID</th><th>Name</th><th>Qty</th><th>Owner (userId)</th><th class="small">Actions</th></tr>
+            </thead>
+            <tbody id="itemsBody">
+              <tr><td colspan="5" class="empty">Loading items…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="notice" id="status">Status: Ready</div>
+      </div>
+
+      <!-- Right: form -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <strong id="formTitle">Create Item</strong>
+          <div class="muted small">Add or edit items</div>
+        </div>
+
+        <form id="itemForm">
+          <label class="label">Item ID (for editing only)</label>
+          <input id="itemId" placeholder="Leave empty to create new" />
+
+          <label class="label">Name</label>
+          <input id="name" required placeholder="Example: Rocket Booster" />
+
+          <label class="label">Quantity</label>
+          <input id="quantity" type="number" min="1" required value="1" />
+
+          <label class="label">User ID (owner)</label>
+          <input id="userId" type="number" placeholder="user id number" />
+
+          <label class="label">Optional notes</label>
+          <textarea id="notes" rows="3" placeholder="Not stored server-side unless you want to extend API"></textarea>
+
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button type="submit" class="primary" id="saveBtn">Save</button>
+            <button type="button" id="clearBtn">Clear</button>
+            <button type="button" id="bulkDeleteBtn" style="background:#ff6b6b;color:#100; padding:8px;border-radius:8px">Delete Selected</button>
+          </div>
+        </form>
+
+        <div style="margin-top:12px">
+          <label style="display:flex;align-items:center;gap:8px">
+            <input type="checkbox" id="multiSelectToggle" /> <span class="muted">Enable multi-select</span>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // CONFIG: endpoint root (if hosting under a subpath change this)
+    const API_ROOT = '/api/items'; // expects existing API routes:
+    // GET /api/items           -> list
+    // POST /api/items          -> create { userId, name, quantity }
+    // PUT  /api/items/:id      -> update { name, quantity, userId }
+    // DELETE /api/items/:id    -> delete
+
+    // Helpers
+    const byId = id => document.getElementById(id);
+    const qs = (sel, ctx=document) => ctx.querySelector(sel);
+
+    // UI nodes
+    const itemsBody = byId('itemsBody');
+    const statusNode = byId('status');
+    const searchInput = byId('search');
+    const refreshBtn = byId('refresh');
+    const form = byId('itemForm');
+    const itemIdInput = byId('itemId');
+    const nameInput = byId('name');
+    const qtyInput = byId('quantity');
+    const userIdInput = byId('userId');
+    const clearBtn = byId('clearBtn');
+    const formTitle = byId('formTitle');
+    const multiToggle = byId('multiSelectToggle');
+    const bulkDeleteBtn = byId('bulkDeleteBtn');
+
+    // State
+    let items = [];
+    let selected = new Set();
+    let multiEnabled = false;
+
+    // Fetch list of items
+    async function loadItems(q='') {
+      setStatus('Loading items...');
+      try {
+        const res = await fetch(API_ROOT + (q ? ('?q=' + encodeURIComponent(q)) : ''));
+        if (!res.ok) throw new Error('Failed to fetch: ' + res.status);
+        items = await res.json();
+        renderItems();
+        setStatus('Loaded ' + items.length + ' item(s).');
+      } catch (err) {
+        console.error(err);
+        itemsBody.innerHTML = '<tr><td colspan="5" class="empty">Error loading items — check console.</td></tr>';
+        setStatus('Error loading items: ' + (err.message||err));
+      }
+    }
+
+    function renderItems() {
+      if (!items.length) {
+        itemsBody.innerHTML = '<tr><td colspan="5" class="empty">No items found.</td></tr>';
+        return;
+      }
+      const rows = items.map(item => {
+        const checked = selected.has(item.id) ? 'checked' : '';
+        const multiCell = multiEnabled ? `<td><input type="checkbox" data-id="${item.id}" ${checked} class="sel"/></td>` : '';
+        // we want consistent columns; when multi disabled, don't render extra col.
+        return `
+          <tr data-id="${item.id}">
+            <td class="small">${item.id}</td>
+            <td>${escapeHtml(item.name || '')}</td>
+            <td class="small">${item.quantity ?? 1}</td>
+            <td class="small">${item.userId ?? '-'}</td>
+            <td class="row-actions">
+              <button data-action="edit" data-id="${item.id}">Edit</button>
+              <button data-action="clone" data-id="${item.id}">Clone</button>
+              <button data-action="delete" data-id="${item.id}" style="background:#ff6b6b;color:#100;border-radius:6px;padding:6px 8px">Delete</button>
+            </td>
+          </tr>`;
+      }).join('');
+      itemsBody.innerHTML = rows;
+      attachRowHandlers();
+      if (multiEnabled) attachMultiCheckboxes();
+    }
+
+    function attachRowHandlers() {
+      itemsBody.querySelectorAll('button[data-action]').forEach(btn => {
+        btn.onclick = async e => {
+          const id = btn.dataset.id;
+          const action = btn.dataset.action;
+          if (action === 'edit') return startEdit(id);
+          if (action === 'delete') return deleteItem(id);
+          if (action === 'clone') return cloneItem(id);
+        };
+      });
+    }
+
+    function attachMultiCheckboxes() {
+      itemsBody.querySelectorAll('.sel').forEach(cb => {
+        cb.onchange = () => {
+          const id = Number(cb.dataset.id);
+          if (cb.checked) selected.add(id); else selected.delete(id);
+          setStatus(`${selected.size} selected`);
+        };
+      });
+    }
+
+    // Create
+    async function createItem(payload) {
+      setStatus('Creating item...');
+      const res = await fetch(API_ROOT, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error('Create failed: ' + res.status + ' ' + text);
+      }
+      const item = await res.json();
+      setStatus('Item created (id: ' + item.id + ')');
+      await loadItems(searchInput.value.trim());
+      return item;
+    }
+
+    // Update
+    async function updateItem(id, payload) {
+      setStatus('Updating item #' + id + '...');
+      const res = await fetch(API_ROOT + '/' + id, {
+        method: 'PUT',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error('Update failed: ' + res.status + ' ' + text);
+      }
+      const item = await res.json();
+      setStatus('Updated #' + id);
+      await loadItems(searchInput.value.trim());
+      return item;
+    }
+
+    // Delete
+    async function deleteItem(id) {
+      if(!confirm('Delete item #' + id + ' ?')) return;
+      setStatus('Deleting #' + id + '...');
+      const res = await fetch(API_ROOT + '/' + id, { method: 'DELETE' });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error('Delete failed: ' + res.status + ' ' + text);
+      }
+      setStatus('Deleted #' + id);
+      selected.delete(Number(id));
+      await loadItems(searchInput.value.trim());
+    }
+
+    // Bulk delete
+    async function bulkDelete() {
+      if (selected.size === 0) return alert('No items selected');
+      if (!confirm(`Delete ${selected.size} items? This cannot be undone.`)) return;
+      setStatus('Deleting ' + selected.size + ' items...');
+      for (const id of Array.from(selected)) {
+        try { await fetch(API_ROOT + '/' + id, { method: 'DELETE' }); }
+        catch(err) { console.warn('Failed to delete', id, err); }
+      }
+      selected.clear();
+      await loadItems(searchInput.value.trim());
+      setStatus('Bulk delete finished');
+    }
+
+    // Clone item (simple create with same fields)
+    async function cloneItem(id){
+      const original = items.find(i => String(i.id) === String(id));
+      if (!original) return setStatus('Original not found');
+      const payload = { name: original.name + ' (copy)', quantity: original.quantity, userId: original.userId };
+      await createItem(payload);
+    }
+
+    // Start editing
+    function startEdit(id) {
+      const it = items.find(i => String(i.id) === String(id));
+      if (!it) return setStatus('Item not found');
+      itemIdInput.value = it.id;
+      nameInput.value = it.name || '';
+      qtyInput.value = it.quantity ?? 1;
+      userIdInput.value = it.userId ?? '';
+      formTitle.textContent = 'Edit Item #' + it.id;
+      window.scrollTo({top:0,behavior:'smooth'});
+    }
+
+    // Clear form
+    function clearForm() {
+      form.reset();
+      itemIdInput.value = '';
+      formTitle.textContent = 'Create Item';
+    }
+
+    // small util
+    function setStatus(txt) { statusNode.textContent = 'Status: ' + txt; }
+
+    function escapeHtml(s='') {
+      return String(s)
+        .replace(/&/g,'&amp;')
+        .replace(/</g,'&lt;')
+        .replace(/>/g,'&gt;')
+        .replace(/"/g,'&quot;')
+        .replace(/'/g,'&#39;');
+    }
+
+    // Form submit
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = itemIdInput.value.trim();
+      const payload = {
+        name: nameInput.value.trim(),
+        quantity: Number(qtyInput.value || 1),
+        userId: userIdInput.value ? Number(userIdInput.value) : null
+      };
+      try {
+        if (id) {
+          await updateItem(id, payload);
+        } else {
+          await createItem(payload);
+        }
+        clearForm();
+      } catch (err) {
+        console.error(err);
+        setStatus('Error: ' + (err.message || err));
+      }
+    });
+
+    clearBtn.addEventListener('click', (e) => { e.preventDefault(); clearForm(); });
+
+    refreshBtn.addEventListener('click', () => loadItems(searchInput.value.trim()));
+    searchInput.addEventListener('input', debounce(()=> loadItems(searchInput.value.trim()), 300));
+
+    multiToggle.addEventListener('change', (e) => {
+      multiEnabled = e.target.checked;
+      selected.clear();
+      renderItems();
+    });
+
+    bulkDeleteBtn.addEventListener('click', async () => {
+      await bulkDelete();
+    });
+
+    // debounce util
+    function debounce(fn, ms=200){
+      let t; return (...a)=>{ clearTimeout(t); t=setTimeout(()=>fn(...a), ms); }
+    }
+
+    // init
+    (function init(){
+      loadItems();
+      setStatus('Ready');
+    })();
+
+    // Optional: click row to edit quick
+    itemsBody.addEventListener('dblclick', (ev) => {
+      const tr = ev.target.closest('tr[data-id]');
+      if (!tr) return;
+      startEdit(tr.dataset.id);
+    });
+
+  </script>
+</body>
+</html>
